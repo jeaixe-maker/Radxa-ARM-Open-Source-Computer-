@@ -14,9 +14,13 @@
 11-29 起用于桌宠人脸检测，详见 `~/刻鱼鱼/Agent必读-这是ARM机器.md` §3.7）；不做 3D 游戏。
 
 ## 使用方法(以DeepSeek Harness为例子)
-1.打包下载全部文件 2.将解压后得到的文件夹设置成DeepSeek Harness的工作区 3.将操作权限设置为完全权限
-4.告诉DeepSeek Harness：Sudo权限 user:radxa passwd:radxa 5.让DeepSeek Harness仔细看所有.md文件
-完成上诉操作后就可以提出你的问题 例如：帮我安装配置这台机器能够启动的Waydroid 帮我安装配置桌宠 
+1.打包下载全部文件 
+2.将解压后得到的文件夹设置成DeepSeek Harness的工作区
+3.将操作权限设置为完全权限
+4.告诉DeepSeek Harness Sudo权限：user:radxa passwd:radxa
+5.让DeepSeek Harness仔细看所有.md文件
+完成上诉操作后就可以提出你的问题 
+例如：帮我安装配置这台机器能够启动的Waydroid 帮我安装配置语音合成 帮我安装配置语音转文字 帮我安装配置桌宠 
 
 ## 先看
 
