@@ -1,0 +1,37 @@
+/*
+ * Copyright:
+ * ----------------------------------------------------------------------------
+ * This confidential and proprietary software may be used only as authorized
+ * by a licensing agreement from ARM Limited.
+ *      (C) COPYRIGHT 2022-2024 ARM Limited, ALL RIGHTS RESERVED
+ * The entire notice above must be reproduced on all authorized copies and
+ * copies may only be made to the extent permitted by a licensing agreement
+ * from ARM Limited.
+ * ----------------------------------------------------------------------------
+ */
+
+bob_external_static_library {
+    name: "libformat",
+}
+
+bob_static_library {
+    name: "libformat_internal",
+    srcs: [
+        "src/mali_calc.cpp",
+        "src/mali_fourcc.cpp",
+    ],
+    export_local_include_dirs: [
+        ".",
+        "include/libformat",
+    ],
+    host_supported: true,
+    defaults: [
+        "libformat_headers",
+        "ddk_cxxflags",
+        "toolchain_defaults",
+    ],
+    static_libs: [
+        "libdrm_headers_only",
+        "wsialloc_thirdparty_headers",
+    ],
+}
