@@ -1,0 +1,49 @@
+# 系统状态快照（定稿）  2026-11-06 06:5x CST
+
+## 系统
+Linux RadxaOrionO6 6.6.89-6-sky1 #6 SMP PREEMPT aarch64 GNU/Linux
+PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
+桌面: KDE Plasma 5.27 / Wayland（SDDM + Breeze 登录界面）
+NPU: 已关闭（aipu 未加载，blacklist 生效）
+
+## 会话
+Type=wayland，1× kwin_wayland + 1× plasmashell
+
+## GPU
+NVIDIA TITAN V | driver 580.196.07 | 12288 MiB | 45 C | 26.9 W（空闲，双 TTS 常驻）
+
+## 显示栈
+Vendor: Mesa (0x13b5)
+Device: zink Vulkan 1.4(Mali-G720-Immortalis (ARM_PROPRIETARY))
+分辨率 1920x1080@60（DP-2，/dev/dri/card1）
+
+## CUDA / PyTorch
+Cuda compilation tools, release 12.6, V12.6.85
+torch 2.6.0 + CUDA | arch list ['sm_70'] | cuda_available True
+venv: /home/radxa/刻鱼鱼/GPT-SoVITS-engine/venv
+
+## 刻鱼鱼（主力应用，全部在 ~/刻鱼鱼 内）
+识别  :6017  Paraformer-large（GPU，约 200x 实时）
+合成  :9880 + :9881  GPT-SoVITS v2pro + keqing2026（双实例，1.44x）
+界面  :19487  源码版 Harness
+自启  keyuyu.service  enabled（登录后拉起；lingering 未开）
+
+## 桌面应用
+应用商店   plasma-discover（Discover，QtWidgets）
+监视器     桌面部件 systemmonitor.cpu / .memory + btop（启动器「系统监视器（终端）」）
+已卸载     gnome-software、gnome-system-monitor、plasma-systemmonitor
+⚠️ 限制    QtQuick 应用在本机可能白屏（QtWayland 只有 wayland-egl，EGLConfig 匹配不上）
+
+## 关键服务
+system: sddm, nvidia-compute, keep-cix-graphics, ssh  → 全部 active
+user:   fcitx5, caffeine, plasma-plasmashell         → 全部 active
+
+## 磁盘 / 内存
+/dev/nvme0n1p3  234G   66G  159G  30% /
+Mem: 15Gi total，TTS 双实例各约 3.7 GB，ASR 约 1.5 GB，可用约 3.5 GiB
+
+## 已删除（不再存在）
+~/GPT-SoVITS-v5-20261005（并入 ~/刻鱼鱼/GPT-SoVITS-engine）
+~/刻鱼鱼/GPT-SoVITS-v2pro-20261006（Windows 发行版）
+~/models/*（Whisper、FireRedASR2、.cix）、~/asr、~/asr-env、~/npu-env、~/转写
+npu-top / npu-asr 命令、npu-asr.service
