@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+
+# Copyright (C) 2019-2024 Arm Limited.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# This script selects the build configuration to use for Gralloc.
+# The Arm Reference Gralloc supports multiple versions of Android and Gralloc APIs.
+# This script must be used before the build stage to select what to build, consistently with the target Android system.
+#
+# If `lunch` has been run then the script configures the build automatically from the environment.
+# When not in a 'lunched' shell, the Android version can be set to 'N' by specifying `ANDROID_N=y`.
+#
+# The script does not check that the combination of options specified is valid.
+
+set -e
+
+PLATFORM_VERSION=0
+TARGET_BUILD="release"
+PRIVATE_FORMATS_ARG="PRIVATE_FORMATS=y"
+ENABLE_HWC=0
+ENABLE_VINTF=0
+USE_LEGACY_ALLOCATOR=0
+USE_LEGACY_DRM_HWC=1
+USE_HIDL_MAPPER=0
+USE_HWC3=0
+
+# Enables workaround for platforms where the display driver requires buffer allocations that may result in
+# non-conformant behaviour when used with the Vulkan GPU driver.
+NON_CONFORMANT_DISPLAY=0
+
+# In a lunched shell auto detect the Android version.
+if [ -n "$ANDROID_BUILD_TOP" ]; then
+	PLATFORM_VERSION=$("${ANDROID_BUILD_TOP}"/build/soong/soong_ui.bash --dumpvar-mode PLATFORM_VERSION 2>/dev/null)
+	# Adjust for early access versions that use a capital letter eg. Q -> 10
+	if [[ ${PLATFORM_VERSION:0:1} == [A-Z] ]]; then
+		PLATFORM_VERSION=$(printf "%d" "'${PLATFORM_VERSION:0:1}")
+		PLATFORM_VERSION=$((PLATFORM_VERSION - 71))
+	fi
+fi
+
+if [ -n "$ANDROID_BUILD_TOP" ]; then
+	ENABLE_VINTF=1
+fi
+
+SELECTED_PLATFORM=0
+for arg in "$@"; do
+	case $arg in
+	ANDROID_14=y)
+		SELECTED_PLATFORM=14
+		;;
+	ANDROID_15=y)
+		SELECTED_PLATFORM=15
+		;;
+	DEBUG=y)
+		TARGET_BUILD="debug"
+		;;
+	PRIVATE_FORMATS=y)
+		PRIVATE_FORMATS_ARG="PRIVATE_FORMATS=y"
+		;;
+	PRIVATE_FORMATS=n)
+		PRIVATE_FORMATS_ARG="PRIVATE_FORMATS=n"
+		;;
+	DRM_HWC=y)
+		ENABLE_HWC=1
+		;;
+	DRM_HWC=n)
+		ENABLE_HWC=0
+		;;
+	VINTF=y)
+		ENABLE_VINTF=1
+		;;
+	VINTF=n)
+		ENABLE_VINTF=0
+		;;
+	LEGACY_ALLOCATOR=y)
+		USE_LEGACY_ALLOCATOR=1
+		;;
+	LEGACY_ALLOCATOR=n)
+		USE_LEGACY_ALLOCATOR=0
+		;;
+	LEGACY_DRM_HWC=y)
+		USE_LEGACY_DRM_HWC=1
+		ENABLE_HWC=1
+		;;
+	LEGACY_DRM_HWC=n)
+		USE_LEGACY_DRM_HWC=0
+		;;
+	HIDL_MAPPER=y)
+		USE_HIDL_MAPPER=1
+		;;
+	HWC3=y)
+		USE_HWC3=1
+		ENABLE_HWC=1
+		;;
+	NON_CONFORMANT_DISPLAY=y)
+		NON_CONFORMANT_DISPLAY=1
+		;;
+	*)
+		echo "$arg ignored"
+		;;
+	esac
+done
+
+if [ "$PLATFORM_VERSION" != 0 ] && [ $SELECTED_PLATFORM != 0 ] && [ "$PLATFORM_VERSION" != $SELECTED_PLATFORM ]; then
+	echo "ANDROID_${SELECTED_PLATFORM} ignored. Using detected Android version of ${PLATFORM_VERSION}"
+elif [ $SELECTED_PLATFORM != 0 ]; then
+	PLATFORM_VERSION=$SELECTED_PLATFORM
+fi
+
+command pushd "$(dirname "$0")" >/dev/null
+
+# shellcheck disable=SC1091
+. ../configure_utils "$PRIVATE_FORMATS_ARG"
+
+# Clean all build files
+find . \( -name "Android.bp" -o -name "Android.mk" \) -delete
+
+# Always enable src/Android.bp.
+enable "src/Android.bp.disabled"
+
+# Choose between release/debug build.
+enable "build_configs/Android.bp.disabled.${TARGET_BUILD}"
+
+# Choose display config
+if [ $NON_CONFORMANT_DISPLAY -eq 1 ]; then
+	enable "build_configs/display_config/Android.bp.disabled.non_conformant"
+else
+	enable "build_configs/display_config/Android.bp.disabled.default"
+fi
+
+# Stable AIDL and DRM utils interfaces
+AIDL_FILES="interfaces/aidl/Android.bp.disabled"
+
+CAPS_FILES="interfaces/capabilities/Android.bp.disabled"
+
+# Blueprint files for all modules common to all Gralloc versions
+COMMON_FILES="Android.bp.disabled
+              src/allocator/Android.bp.disabled
+              src/allocator/shared_memory/Android.bp.disabled
+              src/core/Android.bp.disabled
+              src/capabilities/Android.bp.disabled
+              src/idl_common/allocator/Android.bp.disabled
+              src/idl_common/mapper/Android.bp.disabled
+              src/idl_common/gralloc_shared/Android.bp.disabled"
+
+# Blueprint files specific to platform version
+VERSION_FILES=$(find . -name Android.bp.disabled."${PLATFORM_VERSION}" -not -path "*/*aidl*/*")
+AIDL_VERSION=0
+if [ "$PLATFORM_VERSION" -ge 14 ] && [ $USE_LEGACY_ALLOCATOR -eq 0 ]; then
+	GRALLOC_VERSION=4
+	AIDL_VERSION=2
+else
+	GRALLOC_VERSION=4
+	AIDL_VERSION=1
+fi
+
+# Disallow LEGACY_ALLOCATOR on ANDROID_15
+if [ "$PLATFORM_VERSION" -ge 15 ] && [ $USE_LEGACY_ALLOCATOR -eq 1 ]; then
+	echo "LEGACY_ALLOCATOR shouldn't be enabled for ANDROID_15, Try again with LEGACY_ALLOCATOR=n"
+	exit 1
+fi
+
+# Blueprint files for tests
+if [ -d tests ]; then
+	TEST_FILES=$(find tests -name Android.bp.disabled -o -name Android.bp.disabled."${PLATFORM_VERSION}")
+	if [ $AIDL_VERSION -gt 0 ]; then
+		TEST_FILES+=" tests/api/aidl/Android.bp.disabled.aidl"
+	fi
+
+	TEST_FILES+=" "
+	if [ $AIDL_VERSION -ge 2 ]; then
+		TEST_FILES+=$(find tests/api/mapper -name Android.bp.disabled.v5)
+	else
+		TEST_FILES+=$(find tests/api/mapper -name Android.bp.disabled.v4)
+	fi
+else
+	TEST_FILES=
+fi
+
+echo "Enabling support for Gralloc ${GRALLOC_VERSION}.x"
+GRALLOC_FILES="${AIDL_FILES}
+                ${COMMON_FILES}
+                ${TEST_FILES}
+                ${VERSION_FILES}
+                ${CAPS_FILES}"
+
+# AIDL allocator is only supported on Android 14 and higher
+GRALLOC_ALLOCATOR_FILES="service/aidl/${AIDL_VERSION}.x/Android.bp.disabled
+                     src/aidl/Android.bp.disabled.v${AIDL_VERSION}
+                     service/aidl/Android.bp.disabled"
+echo "Enabling support for AIDL ${AIDL_VERSION}.x"
+
+GRALLOC_MAPPER_FILES=
+# StableC mapper is only supported for AIDL version 2
+if [ $AIDL_VERSION -ge 2 ]; then
+	echo "Enabling StableC mapper"
+	GRALLOC_MAPPER_FILES+="src/stablec/mapper/Android.bp.disabled-on "
+else
+	GRALLOC_MAPPER_FILES+="src/stablec/mapper/Android.bp.disabled-off "
+fi
+
+if [ $ENABLE_HWC -eq 1 ] || [ $USE_HIDL_MAPPER -eq 1 ]; then
+	echo "Enabling HIDL mapper"
+	GRALLOC_MAPPER_FILES+="src/${GRALLOC_VERSION}.x/Android.bp.disabled
+                           src/${GRALLOC_VERSION}.x/mapper/Android.bp.disabled "
+fi
+
+for FILE in $GRALLOC_FILES; do
+	enable "${FILE}"
+done
+
+for FILE in $GRALLOC_ALLOCATOR_FILES; do
+	enable "${FILE}"
+done
+
+for FILE in $GRALLOC_MAPPER_FILES; do
+	enable "${FILE}"
+done
+
+if [ $ENABLE_HWC -eq 1 ]; then
+	if [ $USE_LEGACY_DRM_HWC -eq 1 ]; then
+		echo "Enabling Gralloc support for legacy drm_hwcomposer"
+		enable "drm_hwcomposer/Android.bp.disabled.v1"
+		cp "drm_hwcomposer/mapper2.mk" "drm_hwcomposer/mapper.mk"
+	elif [ $USE_HWC3 -eq 1 ]; then
+		echo "Enabling Gralloc support for HWC3 drm_hwcomposer"
+		enable "drm_hwcomposer/Android.bp.disabled.v3"
+		cp "drm_hwcomposer/mapper3.mk" "drm_hwcomposer/mapper.mk"
+	else
+		echo "Enabling Gralloc support for drm_hwcomposer"
+		enable "drm_hwcomposer/Android.bp.disabled.v2"
+		cp "drm_hwcomposer/mapper2.mk" "drm_hwcomposer/mapper.mk"
+	fi
+fi
+if [ $ENABLE_VINTF -eq 1 ]; then
+	echo "Enabling Gralloc vintf fragments"
+	mkdir -p "build_vintf"
+	touch "build_vintf/vintf_enabled"
+	enable "build_vintf/Android.bp.disabled.vintf"
+else
+	rm -f "build_vintf/vintf_enabled"
+	enable "build_vintf/Android.bp.disabled.no_vintf"
+fi
+# Enable dma_buf heaps
+enable "src/allocator/dma_buf_heaps/Android.bp.disabled"
+
+command popd >/dev/null
