@@ -1,0 +1,5 @@
+vendor_a.img filter=lfs diff=lfs merge=lfs -text
+vendor-20261022.zip filter=lfs diff=lfs merge=lfs -text
+vendor-20261022/vendor.img filter=lfs diff=lfs merge=lfs -text
+vendor-20261022[[:space:]](1)/vendor.img filter=lfs diff=lfs merge=lfs -text
+vendor-20261022[[:space:]](2)/vendor.img filter=lfs diff=lfs merge=lfs -text
