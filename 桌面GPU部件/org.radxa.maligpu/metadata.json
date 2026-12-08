@@ -1,0 +1,19 @@
+{
+    "KPlugin": {
+        "Authors": [
+            { "Name": "Radxa Orion O6 / DSH Agent" }
+        ],
+        "Category": "System Information",
+        "Description": "板载 Mali-G720 GPU 实时负载（按 devfreq 调频时间加权估算）与频率",
+        "Description[zh_CN]": "板载 Mali-G720 GPU 实时负载（按 devfreq 调频时间加权估算）与频率",
+        "EnabledByDefault": true,
+        "Icon": "video-display",
+        "Id": "org.radxa.maligpu",
+        "License": "GPL-2.0+",
+        "Name": "Mali GPU 监视",
+        "Name[zh_CN]": "Mali GPU 监视",
+        "Version": "1.0.0"
+    },
+    "X-Plasma-API": "declarativeappletscript",
+    "X-Plasma-MainScript": "ui/main.qml"
+}

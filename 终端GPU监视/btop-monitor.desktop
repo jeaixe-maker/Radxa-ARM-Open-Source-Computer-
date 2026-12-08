@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=系统监视器（终端）
+Keywords=btop;gpu;mali;nvidia;monitor;系统监视器;
+Name[zh_CN]=系统监视器（终端）
+Comment=btop（CPU/内存/进程）+ Mali GPU / TITAN V 实时监视
+Exec=konsole -e /home/radxa/.local/bin/system-monitor.sh
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;

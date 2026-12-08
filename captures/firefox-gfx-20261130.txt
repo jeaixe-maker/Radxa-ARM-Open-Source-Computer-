@@ -1,0 +1,80 @@
+Firefox ESR 140.12.0 · about:support → Graphics 采样
+机器：Radxa Orion O6（CIX P1 CD8180, aarch64）· KDE Plasma 5.27 Wayland · 2026-11-30
+说明：用真实 profile 的副本 + 启动环境 __EGL_VENDOR_LIBRARY_FILENAMES=.../50_mesa.json，
+      通过 WebDriver BiDi 打开 about:support 读取 innerText；非运行中实例本身。
+
+──────────────────────────── 修前（默认配置）────────────────────────────
+Compositing              WebRender (Software)
+GPU #1
+  Active                 Yes
+  Description            Mali-G720-Immortalis
+  Vendor ID              0x10de          ← NVIDIA 的 vendor id（TITAN V，GV100）
+  Device ID              0x1d81          ← 0x10de:0x1d81 = GV100 [TITAN V]
+WebGL 1 Driver Renderer  WebGL creation failed:
+                         * WebglAllowWindowsNativeGl:false restricts context creation on this system.
+                         * Exhausted GL driver options. (FEATURE_FAILURE_WEBGL_EXHAUSTED_DRIVERS)
+WebGL 2 Driver Renderer  WebGL creation failed:
+                         * AllowWebgl2:false restricts context creation on this system.
+Window Protocol          wayland
+
+Decision Log（节选）
+  HW_COMPOSITING          env  blocked      Acceleration blocked by platform
+  OPENGL_COMPOSITING      default unavailable  Hardware compositing is disabled  FEATURE_FAILURE_OPENGL_NEED_HWCOMP
+  WEBRENDER               env  blocklisted  Blocklisted by gfxInfo  FEATURE_FAILURE_OLD_NVIDIA
+  WEBRENDER_*             env  blocklisted  FEATURE_FAILURE_OLD_NVIDIA
+  WEBGPU                  env  blocklisted  FEATURE_FAILURE_OLD_NVIDIA
+  X11_EGL / DMABUF / ACCELERATED_CANVAS2D / DMABUF_SURFACE_EXPORT  → 同样 OLD_NVIDIA 连坐
+
+启动日志（MOZ_LOG=gfx:5,WebRender:5,Compositor:5）
+  [GFX1-]: Failed to create EGLConfig for WebRender!
+  [GFX1-]: Failed to create EGLConfig for WebRender!
+  [GFX1-]: Failed GL context creation for hardware WebRender: true
+  [GFX1-]: FEATURE_FAILURE_WEBRENDER_INITIALIZE_UNSPECIFIED(Create)
+  [GFX1-]: Fallback WR to SW-WR
+  [GFX1-]: vaapitest: VA-API test failed: failed to open renderDeviceFD.
+
+CPU（DSH 界面 127.0.0.1:3080 单页）
+  firefox 父进程 ~130% · 内容进程 ~27% · Mali 72 MHz（完全没干活）
+
+──────────────────────── 修后（user.js + Mesa EGL）────────────────────────
+Compositing              WebRender
+WebGL 1 Driver Renderer  Mesa -- zink Vulkan 1.4(Mali-G720-Immortalis (ARM_PROPRIETARY))
+WebGL 1 Driver Version   OpenGL ES 3.2 Mesa 25.1.5 (git-9596e91338)
+WebGL 1 WSI             EGL_VENDOR: Mesa Project / EGL_VERSION: 1.5
+WebGL 2 Driver Renderer  Mesa -- zink Vulkan 1.4(Mali-G720-Immortalis (ARM_PROPRIETARY))
+Window Protocol          wayland
+GPU #1
+  Active                 Yes
+  Description            zink Vulkan 1.4(Mali-G720-Immortalis (ARM_PROPRIETARY))
+  Vendor ID              Mesa
+  Driver Vendor          mesa/software-unknown
+  Driver Version         25.1.5.0
+GPU #2
+  Active                 No
+  Vendor ID              0x10de / Device ID 0x1d81   ← TITAN V 仍在，但不再是主 GPU
+
+Decision Log（节选）
+  HW_COMPOSITING          user force_enabled   Force-enabled by pref
+  OPENGL_COMPOSITING      user force_enabled   Force-enabled by pref
+  WEBRENDER               user force_enabled   Force enabled by pref
+                          env  blocklisted     FEATURE_FAILURE_SOFTWARE_GL（被 force 覆盖）
+  X11_EGL                 user force_enabled
+  DMABUF                  runtime failed       FEATURE_FAILURE_NO_DRM_DEVICE（Mali 非 DRM 设备）
+  HARDWARE_VIDEO_DECODING runtime unavailable  FEATURE_FAILURE_VIDEO_DECODING_TEST_FAILED
+
+Media → Codec Support
+  H264   软件解码 Supported  硬件解码 Unsupported
+  VP9    软件解码 Supported  硬件解码 Unsupported
+
+──────────────────────────── CPU / GPU 对比 ────────────────────────────
+合成压力页：1200×800，全屏 CSS 动画 + 每帧 400 个 canvas 矩形；采 6 秒
+  软件（默认）    /proc 父进程 utime+stime = 883 ticks/6s ≈ 147% 单核；Mali 216 MHz
+  硬件（修后）    /proc 父进程 utime+stime = 477 ticks/6s ≈  80% 单核；Mali 600 MHz
+  （100 ticks = 1 秒；tick 数 / 6 即单核百分比）
+
+修后父进程持有的关键 fd（软件渲染时没有）：
+  /dev/mali0
+  /dev/dma_heap/system
+  /memfd:kwin-dmabuf-feedback-table
+
+复验：~/Desktop/ARM/scripts/11-fix-firefox-gpu.sh --check

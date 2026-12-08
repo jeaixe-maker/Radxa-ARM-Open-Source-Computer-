@@ -1,0 +1,59 @@
+# 系统状态快照  2026-11-05 23:17:44 CST
+# 桌面/登录部分最后更新  2026-11-06 04:00 CST（GDM → SDDM）
+
+## 系统
+Linux RadxaOrionO6 6.6.89-6-sky1 #6 SMP PREEMPT Thu Jul 16 13:02:06 UTC 2026 aarch64 GNU/Linux
+PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"
+桌面: KDE Plasma 5.27 / wayland（登录管理器 SDDM 0.19 + Breeze，X11 greeter）
+
+## 会话
+2 1000 radxa seat0 tty2
+
+## GPU
+NVIDIA TITAN V | driver 580.196.07 | 12288 MiB | 43 C | 35 W
+
+## 显示栈
+    Vendor: Mesa (0x13b5)
+    Device: zink Vulkan 1.4(Mali-G720-Immortalis (ARM_PROPRIETARY)) (0xc8700000)
+DRM 卡: 20
+
+## CUDA / PyTorch
+Cuda compilation tools, release 12.6, V12.6.85
+Build cuda_12.6.r12.6/compiler.35059454_0
+torch 2.6.0 ['sm_70'] NVIDIA TITAN V
+
+## 关键服务
+user/fcitx5: active
+user/caffeine: active
+nvidia-compute: active
+keep-cix-graphics: active
+graphics-switch: active
+ssh: active
+sddm: active（display-manager.service → sddm.service）
+
+## 磁盘 / 内存
+/dev/nvme0n1p3  234G   88G  137G  40% /
+               total        used        free      shared  buff/cache   available
+Mem:            15Gi       6.4Gi       6.8Gi        70Mi       2.2Gi       8.9Gi
+
+## 已装关键包
+dkms 3.2.2-1
+fcitx5 5.0.21-3
+fcitx5-chinese-addons 5.0.16-1
+fcitx5-chinese-addons-bin 5.0.16-1
+fcitx5-chinese-addons-data 5.0.16-1
+fcitx5-config-qt 5.0.16-1
+fcitx5-data 5.0.21-3
+fcitx5-frontend-gtk3:arm64 5.0.21-1
+fcitx5-frontend-gtk4:arm64 5.0.21-1
+fcitx5-frontend-qt5 5.0.16-1+b3
+fcitx5-material-color 0.2.1-1
+fcitx5-module-pinyinhelper:arm64 5.0.16-1
+fcitx5-module-punctuation:arm64 5.0.16-1
+fcitx5-modules:arm64 5.0.21-3
+fcitx5-pinyin:arm64 5.0.16-1
+fcitx5-table:arm64 5.0.16-1
+firefox-esr 140.12.0esr-1~deb12u1
+kde-plasma-desktop 5:142
+kwin-common 4:5.27.5-3
+kwin-data 4:5.27.5-3

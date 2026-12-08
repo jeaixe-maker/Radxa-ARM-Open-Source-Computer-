@@ -1,0 +1,196 @@
+import QtQuick 2.15
+import QtQuick.Layouts 1.15
+import org.kde.plasma.plasmoid 2.0
+import org.kde.plasma.core 2.0 as PlasmaCore
+
+Item {
+    id: root
+
+    property int usage: 0
+    property int freqMHz: 0
+    property int maxMHz: 1000
+    property int minMHz: 72
+    property string gpuStatus: ""
+    property var history: []
+
+    readonly property color fgColor: PlasmaCore.Theme.textColor
+    readonly property color accentColor: PlasmaCore.Theme.highlightColor
+    readonly property color dimColor: PlasmaCore.Theme.disabledTextColor
+
+    Plasmoid.preferredRepresentation: Plasmoid.fullRepresentation
+    Plasmoid.toolTipMainText: "Mali-G720-Immortalis"
+    Plasmoid.toolTipSubText: "GPU 负载 ≈ " + usage + "%（按 DVFS 调频时间加权估算）\n"
+                             + freqMHz + " / " + maxMHz + " MHz"
+
+    // 每秒执行一次 helper，读 devfreq 的 trans_stat / cur_freq
+    PlasmaCore.DataSource {
+        id: gpuSource
+        engine: "executable"
+        connectedSources: ["/home/radxa/.local/bin/mali-gpu-stat"]
+        interval: 1000
+
+        onNewData: {
+            if (!data || data.stdout === undefined) {
+                return;
+            }
+            var txt = String(data.stdout).trim();
+            if (txt.length === 0) {
+                return;
+            }
+            try {
+                var j = JSON.parse(txt);
+                if (j.usage !== undefined) {
+                    root.usage = Math.max(0, Math.min(100, Math.round(j.usage)));
+                }
+                if (j.freq !== undefined) {
+                    root.freqMHz = Math.round(j.freq);
+                }
+                if (j.max !== undefined) {
+                    root.maxMHz = Math.round(j.max);
+                }
+                if (j.min !== undefined) {
+                    root.minMHz = Math.round(j.min);
+                }
+                root.gpuStatus = j.status || "";
+
+                var h = root.history.slice();
+                h.push(root.usage);
+                while (h.length > 60) {
+                    h.shift();
+                }
+                root.history = h;
+            } catch (e) {
+                // 脚本输出异常时保持上一次的值
+            }
+        }
+    }
+
+    Plasmoid.fullRepresentation: Item {
+        id: content
+        implicitWidth: PlasmaCore.Units.gridUnit * 9
+        implicitHeight: PlasmaCore.Units.gridUnit * 12
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: Math.max(6, Math.round(content.height * 0.035))
+            spacing: Math.max(2, Math.round(content.height * 0.015))
+
+            // 标题行
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 4
+
+                Text {
+                    text: "Mali GPU"
+                    color: root.fgColor
+                    opacity: 0.85
+                    font.bold: true
+                    font.pixelSize: Math.max(9, Math.round(content.height * 0.052))
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+                Text {
+                    text: "使用率≈"
+                    color: root.dimColor
+                    font.pixelSize: Math.max(8, Math.round(content.height * 0.042))
+                }
+            }
+
+            // 大号百分比
+            Item {
+                Layout.fillWidth: true
+                implicitHeight: numText.implicitHeight
+                Layout.preferredHeight: numText.implicitHeight
+
+                Text {
+                    id: numText
+                    text: root.usage
+                    color: root.fgColor
+                    font.bold: true
+                    font.pixelSize: Math.max(22, Math.round(content.height * 0.24))
+                }
+                Text {
+                    text: "%"
+                    color: root.accentColor
+                    font.pixelSize: Math.max(11, Math.round(content.height * 0.09))
+                    anchors.left: numText.right
+                    anchors.leftMargin: 2
+                    anchors.bottom: numText.bottom
+                }
+            }
+
+            // 进度条
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.max(4, Math.round(content.height * 0.02))
+                radius: height / 2
+                color: Qt.rgba(root.fgColor.r, root.fgColor.g, root.fgColor.b, 0.15)
+
+                Rectangle {
+                    height: parent.height
+                    width: parent.width * root.usage / 100
+                    radius: parent.radius
+                    color: root.accentColor
+
+                    Behavior on width {
+                        NumberAnimation {
+                            duration: 250
+                            easing.type: Easing.OutCubic
+                        }
+                    }
+                }
+            }
+
+            // 60 秒火花线
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredHeight: Math.max(20, Math.round(content.height * 0.14))
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 1
+                    color: Qt.rgba(root.fgColor.r, root.fgColor.g, root.fgColor.b, 0.18)
+                }
+
+                Row {
+                    anchors.fill: parent
+                    spacing: 1
+
+                    Repeater {
+                        model: 60
+                        Rectangle {
+                            width: Math.max(1, (parent.width - 59) / 60)
+                            height: Math.max(1, (root.history[index] || 0) / 100 * parent.height)
+                            anchors.bottom: parent.bottom
+                            color: root.accentColor
+                            opacity: 0.3 + 0.7 * height / Math.max(1, parent.height)
+                        }
+                    }
+                }
+            }
+
+            // 频率
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 4
+
+                Text {
+                    text: root.freqMHz + " MHz"
+                    color: root.fgColor
+                    opacity: 0.8
+                    font.pixelSize: Math.max(9, Math.round(content.height * 0.046))
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
+                Text {
+                    text: "峰值 " + root.maxMHz + " MHz"
+                    color: root.dimColor
+                    font.pixelSize: Math.max(8, Math.round(content.height * 0.040))
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,498 @@
+#!/bin/bash
+# mali-top —— btop 风格的 Mali GPU + TITAN V 终端面板
+#
+# 放在「系统监视器（终端）」下半屏（tmux split -l 9）：上 btop，下本面板。
+# 视觉模仿 btop 1.2.13 默认主题：圆角细边框、标题嵌在顶边、标签/数值分列、
+# 绿色 meter、灰色轨道、黑色面板底、暗灰次要信息。
+#
+# 数据：
+#   Mali    ← ~/.local/bin/mali-gpu-stat（devfreq 调频时间加权估算）
+#   TITAN V ← nvidia-smi
+#
+# 用法：mali-top [--once]
+# 按键：q / Ctrl-C
+set -u
+export LC_ALL=C.UTF-8
+
+STAT="${HOME}/.local/bin/mali-gpu-stat"
+NVSMI="$(command -v nvidia-smi || true)"
+TIMEOUT="$(command -v timeout || true)"
+
+# ---- btop 默认主题的 256 色近似 -----------------------------------------
+# 背景用 16（纯黑）对齐 btop 的 main_bg；其余全部为 256 色前景/背景。
+R=$'\033[0m'
+B=$'\033[38;5;241;48;5;16m'      # 边框：btop 面板的暗灰框线
+T=$'\033[1;38;5;255;48;5;16m'    # 面板标题（白、粗）
+L=$'\033[1;38;5;252;48;5;16m'    # 主标签（白、粗）
+V=$'\033[38;5;252;48;5;16m'      # 数值
+D=$'\033[38;5;241;48;5;16m'      # 次要文字 / 单位
+F=$'\033[38;5;59;48;5;16m'       # 最弱提示
+G=$'\033[1;38;5;114;48;5;16m'    # 正常 meter / 百分比
+G0=$'\033[38;5;114;48;5;16m'     # 正常 meter（不粗）
+LG=$'\033[38;5;150;48;5;16m'     # 频率 meter
+AM=$'\033[38;5;179;48;5;16m'     # 警告
+RD=$'\033[1;38;5;131;48;5;16m'   # 危险 / q 键
+CB=$'\033[48;5;16m'              # 只有背景
+
+SPARK=(▁ ▂ ▃ ▄ ▅ ▆ ▇ █)
+
+# ---- 终端尺寸：tput 前先清掉外层 COLUMNS/LINES（否则 resize 后读到旧值）--
+term_cols() {
+  local c=""
+  c=$(unset COLUMNS LINES; tput cols 2>/dev/null) || c=""
+  case "$c" in ''|*[!0-9]*) c="" ;; esac
+  if [ -z "$c" ]; then
+    c=$(stty size </dev/tty 2>/dev/null | awk '{print $2}')
+  fi
+  case "$c" in ''|*[!0-9]*) c=130 ;; esac
+  [ "$c" -lt 24 ] 2>/dev/null && c=24
+  printf '%s' "$c"
+}
+term_rows() {
+  local r=""
+  r=$(unset COLUMNS LINES; tput lines 2>/dev/null) || r=""
+  case "$r" in ''|*[!0-9]*) r="" ;; esac
+  if [ -z "$r" ]; then
+    r=$(stty size </dev/tty 2>/dev/null | awk '{print $1}')
+  fi
+  case "$r" in ''|*[!0-9]*) r=9 ;; esac
+  [ "$r" -lt 5 ] 2>/dev/null && r=5
+  printf '%s' "$r"
+}
+
+spaces() { local s; printf -v s '%*s' "$1" ''; printf '%s' "$s"; }
+dashes() { local s; printf -v s '%*s' "$1" ''; printf '%s' "${s// /─}"; }
+
+# ---- 数据 ---------------------------------------------------------------
+get_mali() {
+  local j usage=0 freq=0 mn=72 mx=1000 avg=0 st=unknown
+  j=$("$STAT" 2>/dev/null) || true
+  usage=$(printf '%s' "$j" | sed -n 's/.*"usage":\([0-9][0-9]*\).*/\1/p')
+  freq=$(printf '%s' "$j" | sed -n 's/.*"freq":\([0-9][0-9]*\).*/\1/p')
+  mn=$(printf '%s' "$j" | sed -n 's/.*"min":\([0-9][0-9]*\).*/\1/p')
+  mx=$(printf '%s' "$j" | sed -n 's/.*"max":\([0-9][0-9]*\).*/\1/p')
+  avg=$(printf '%s' "$j" | sed -n 's/.*"avg":\([0-9][0-9]*\).*/\1/p')
+  st=$(printf '%s' "$j" | sed -n 's/.*"status":"\([a-zA-Z0-9_-]*\)".*/\1/p')
+  printf '%s %s %s %s %s %s\n' "${usage:-0}" "${freq:-0}" "${mn:-72}" "${mx:-1000}" "${avg:-0}" "${st:-unknown}"
+}
+
+get_titan() {
+  [ -n "$NVSMI" ] || { printf ''; return; }
+  local out
+  if [ -n "$TIMEOUT" ]; then
+    out=$("$TIMEOUT" 1 "$NVSMI" --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw \
+      --format=csv,noheader,nounits 2>/dev/null | head -n1)
+  else
+    out=$("$NVSMI" --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw \
+      --format=csv,noheader,nounits 2>/dev/null | head -n1)
+  fi
+  printf '%s' "$out"
+}
+
+num_trim() {
+  local x="${1// /}"
+  case "$x" in ''|*[!0-9.]*) printf '' ;; *) printf '%s' "$x" ;; esac
+}
+
+# ---- 行构建器 -----------------------------------------------------------
+W=0
+INNER=0
+LINE=""
+LEN=0
+ROW=""
+ROWS=()
+
+line_begin() { LINE=""; LEN=0; }
+lp() { # text sgr
+  local text="$1" sgr="${2:-}" rem n
+  rem=$((INNER-LEN)); [ "$rem" -le 0 ] && return
+  n=${#text}
+  if [ "$n" -gt "$rem" ]; then text=${text:0:rem}; n=$rem; fi
+  if [ -n "$sgr" ]; then LINE+="$sgr$text$R"; else LINE+="$text"; fi
+  LEN=$((LEN+n))
+}
+lraw() { LINE+="$1"; LEN=$((LEN+$2)); }
+lfill() { local n=$1; [ "$n" -gt 0 ] && lp "$(spaces "$n")" "$CB"; }
+lright() { # text sgr
+  local text="$1" sgr="${2:-}" rem
+  rem=$((INNER-LEN))
+  if [ "$rem" -le 0 ]; then return; fi
+  if [ "${#text}" -gt "$rem" ]; then lp "$text" "$sgr"; return; fi
+  lfill $((rem-${#text}))
+  lp "$text" "$sgr"
+}
+lend() {
+  lfill $((INNER-LEN))
+  ROW="${B}│${R}${CB} ${R}${LINE}${CB} ${R}${B}│${R}"
+  ROWS+=("$ROW")
+}
+
+# pct width color -> BAR（含 ANSI，宽度已知 width）
+bar_raw() {
+  local pct=${1%%.*} w=$2 col=$3 units full frac
+  case "$pct" in ''|*[!0-9]*) pct=0 ;; esac
+  [ "$pct" -lt 0 ] 2>/dev/null && pct=0
+  [ "$pct" -gt 100 ] 2>/dev/null && pct=100
+  [ "$w" -lt 1 ] && w=1
+  units=$((pct*w)); full=$((units/100)); frac=$((units%100))
+  BAR=""
+  [ "$full" -gt 0 ] && BAR+=$'\033[48;5;'"$col"$'m'"$(spaces "$full")$R"
+  if [ "$full" -lt "$w" ] && [ "$frac" -ge 50 ]; then
+    BAR+=$'\033[38;5;'"$col"$';48;5;236m▌'$R
+    full=$((full+1))
+  fi
+  [ "$full" -lt "$w" ] && BAR+=$'\033[48;5;236m'"$(spaces $((w-full)))"$R
+}
+
+usage_color() { # pct -> "num sgr"
+  local p=${1%%.*}
+  case "$p" in ''|*[!0-9]*) p=0 ;; esac
+  [ "$p" -gt 100 ] && p=100
+  if [ "$p" -ge 80 ]; then printf '131 %s' "$RD"
+  elif [ "$p" -ge 50 ]; then printf '179 %s' "$AM"
+  else printf '114 %s' "$G"; fi
+}
+
+# 当前占用率 -> 颜色号（114 绿 / 179 黄 / 131 红）
+usage_colornum() {
+  local p=${1%%.*}
+  case "$p" in ''|*[!0-9]*) p=0 ;; esac
+  [ "$p" -gt 100 ] && p=100
+  if [ "$p" -ge 80 ]; then printf '131'
+  elif [ "$p" -ge 50 ]; then printf '179'
+  else printf '114'; fi
+}
+
+# 颜色号 -> 非粗体 SGR
+sgr_for() {
+  case "$1" in
+    131) printf '%s' $'\033[38;5;131m' ;;
+    179) printf '%s' $'\033[38;5;179m' ;;
+    *)   printf '%s' "$G0" ;;
+  esac
+}
+
+is_num() { case "${1:-}" in ''|*[!0-9.]*) return 1 ;; *) return 0 ;; esac; }
+
+# ---- 具体行 -------------------------------------------------------------
+# 把 hist 拉伸成 w 个 braille 点阵字符（btop CPU 每核那种「点点」），
+# 结果放 BRAILLE（带 256 色前景）。
+braille_build() {
+  local w=$1 n=${#hist[@]} i i0 i1 v0 v1 r0 r1 bits cp ch m col
+  BRAILLE=""
+  if [ "$n" -eq 0 ]; then
+    for ((i=0;i<w;i++)); do BRAILLE+=" "; done
+    return
+  fi
+  local total=$(( 2 * w ))
+  local GCOL=114
+  if [ "${usage:-0}" -ge 80 ] 2>/dev/null; then GCOL=131
+  elif [ "${usage:-0}" -ge 50 ] 2>/dev/null; then GCOL=179
+  fi
+  for ((i=0;i<w;i++)); do
+    i0=$(( i * 2 * n / total )); [ "$i0" -ge "$n" ] && i0=$((n-1))
+    i1=$(( (i*2+1) * n / total )); [ "$i1" -ge "$n" ] && i1=$((n-1))
+    v0=${hist[i0]:-0}; v1=${hist[i1]:-0}
+    r0=$(( v0 * 3 / 100 )); r1=$(( v1 * 3 / 100 ))
+    [ "$r0" -gt 3 ] && r0=3; [ "$r1" -gt 3 ] && r1=3
+    bits=0
+    local k
+    for ((k=0;k<=r0;k++)); do
+      case $k in 0) bits=$((bits|1));; 1) bits=$((bits|2));; 2) bits=$((bits|4));; 3) bits=$((bits|64));; esac
+    done
+    for ((k=0;k<=r1;k++)); do
+      case $k in 0) bits=$((bits|8));; 1) bits=$((bits|16));; 2) bits=$((bits|32));; 3) bits=$((bits|128));; esac
+    done
+    cp=$(( 0x2800 + bits ))
+    ch=$(printf '%b' "\\u$(printf '%04x' "$cp")")
+    BRAILLE+=$(printf '\033[38;5;%sm%s' "$GCOL" "$ch")
+  done
+  BRAILLE+="$R"
+}
+
+usage_row() {
+  local pct=$usage colpair colnum colsgr bw val
+  colpair=$(usage_color "$pct"); colnum=${colpair%% *}; colsgr=${colpair#* }
+  line_begin
+  lp "Usage:" "$L"; lp "  " "$CB"
+  printf -v val '%3d%%' "$pct"
+  bw=$((INNER-8-6)); [ "$bw" -lt 8 ] && bw=8
+  if [ $((8+bw+6)) -gt "$INNER" ]; then
+    bw=$((INNER-14)); [ "$bw" -lt 1 ] && bw=1
+  fi
+  braille_build "$bw"; lraw "$BRAILLE" "$bw"
+  lright " $val " "$colsgr"
+  lend
+}
+
+freq_row() {
+  local fpct=0 den bw=0 stxt stsgr ucol
+  ucol=$(usage_colornum "$usage")
+  den=$((fmax-fmin)); [ "$den" -le 0 ] && den=1
+  fpct=$(( (freq-fmin)*100/den )); [ "$fpct" -lt 0 ] && fpct=0; [ "$fpct" -gt 100 ] && fpct=100
+  line_begin
+  lp "Freq:" "$L"; lp "  " "$CB"
+  lp "${freq} MHz" "$V"; lp "  " "$CB"
+  if [ "$INNER" -ge 110 ]; then bw=24
+  elif [ "$INNER" -ge 75 ]; then bw=14
+  elif [ "$INNER" -ge 58 ]; then bw=10
+  else bw=0; fi
+  if [ "$bw" -gt 0 ]; then
+    bar_raw "$fpct" "$bw" "$ucol"; lraw "$BAR" "$bw"; lp "  " "$CB"
+  fi
+  lp "${fmin}–${fmax} MHz" "$D"
+  if [ "$INNER" -ge 110 ] && [ "$avg" -gt 0 ]; then
+    lp "   avg " "$D"; lp "${avg} MHz" "$V"
+  fi
+  stxt=" ${status:-unknown} "
+  case "${status:-unknown}" in
+    active) stsgr=$G ;;
+    suspended|idle) stsgr=$D ;;
+    unknown) stsgr=$RD ;;
+    *) stsgr=$V ;;
+  esac
+  if [ $((LEN+${#stxt})) -le "$INNER" ]; then lright "$stxt" "$stsgr"; fi
+  lend
+}
+
+titan_row() {
+  line_begin
+  lp "TITAN V" "$L"; lp "  " "$CB"
+  if [ -z "${titan:-}" ]; then
+    lp "n/a" "$D"
+    if [ "$INNER" -ge 90 ]; then lright " nvidia-smi unavailable " "$F"; fi
+    lend; return
+  fi
+  local tu="$t_util" tm="$t_mem" tt="$t_temp" tp="$t_pow" colpair colnum colsgr bw right tunum tt_disp tp_disp
+  if ! is_num "$tu"; then tu="--"; fi
+  tunum=${tu%%.*}; case "$tunum" in ''|*[!0-9]*) tunum=0 ;; esac
+  colpair=$(usage_color "$tunum")
+  colnum=${colpair%% *}; colsgr=${colpair#* }
+  if [ "$INNER" -ge 90 ]; then bw=20; elif [ "$INNER" -ge 70 ]; then bw=12; else bw=8; fi
+  lp "util" "$D"; lp " " "$CB"
+  bar_raw "$tunum" "$bw" "$colnum"; lraw "$BAR" "$bw"
+  if is_num "$tu"; then lp "  ${tunum}%" "$colsgr"; else lp "  --" "$D"; fi
+  if is_num "$tt"; then tt_disp="${tt}°C"; else tt_disp="--"; fi
+  if is_num "$tp"; then tp_disp="${tp} W"; else tp_disp="--"; fi
+  right=" ${tt_disp}   ${tp_disp} "
+  if [ "$INNER" -ge 90 ]; then
+    lp "    mem " "$D"; lp "${tm} / ${t_total} MiB" "$V"
+    lright "$right" "$V"
+  elif [ "$INNER" -ge 70 ]; then
+    lp "  mem " "$D"; lp "${tm}/${t_total} MiB" "$V"
+    lright "$right" "$V"
+  else
+    lp "  ${tm}/${t_total}M" "$V"; lp "  ${tt_disp} ${tp_disp}" "$V"
+  fi
+  lend
+}
+
+hist_row() {
+  local stats statslen rem ucol usgr
+  ucol=$(usage_colornum "$usage"); usgr=$(sgr_for "$ucol")
+  line_begin
+  lp "History:" "$L"
+  if [ "$INNER" -ge 60 ]; then
+    printf -v stats 'peak %s%%   avg %s%%   window %s s ' "$peak" "$havg" "$hwin"
+    statslen=${#stats}
+    rem=$((INNER-8-statslen))
+    if [ "$rem" -ge 1 ]; then
+      lfill "$rem"
+      lp "peak " "$D"; lp "${peak}%" "$usgr"; lp "   " "$CB"
+      lp "avg " "$D"; lp "${havg}%" "$usgr"; lp "   " "$CB"
+      lp "window ${hwin} s " "$F"
+    fi
+  elif [ "$INNER" -ge 45 ]; then
+    printf -v stats 'peak %s%%   avg %s%% ' "$peak" "$havg"
+    statslen=${#stats}; rem=$((INNER-8-statslen))
+    if [ "$rem" -ge 1 ]; then
+      lfill "$rem"
+      lp "peak " "$D"; lp "${peak}%" "$usgr"; lp "   " "$CB"
+      lp "avg " "$D"; lp "${havg}%" "$usgr"; lp " " "$CB"
+    fi
+  elif [ "$INNER" -ge 35 ]; then
+    printf -v stats 'peak %s%% ' "$peak"
+    lright "$stats" "$F"
+  fi
+  lend
+}
+
+graph_row() {
+  local n=${#hist[@]} gw=$INNER start pad i v lvl p ucol usgr
+  ucol=$(usage_colornum "$usage"); usgr=$(sgr_for "$ucol")
+  line_begin
+  if [ "$n" -ge "$gw" ]; then start=$((n-gw)); pad=0; else start=0; pad=$((gw-n)); fi
+  if [ "$pad" -gt 0 ]; then
+    p=""; for ((i=0;i<pad;i++)); do p+="▁"; done
+    lp "$p" "$F"
+  fi
+  for ((i=start;i<n;i++)); do
+    v=${hist[i]:-0}
+    if [ "$v" -le 0 ]; then
+      lp "▁" "$F"
+    else
+      lvl=$(( (v*7+50)/100 )); [ "$lvl" -lt 0 ] && lvl=0; [ "$lvl" -gt 7 ] && lvl=7
+      lp "${SPARK[$lvl]}" "$usgr"
+    fi
+  done
+  lend
+}
+
+note_row() {
+  line_begin
+  lp "usage from devfreq residency · no GPU busy counter" "$F"
+  if [ "$INNER" -ge 70 ]; then lright " sample 1 s " "$F"; fi
+  lend
+}
+
+blank_row() { line_begin; lend; }
+
+top_line() {
+  local lt rp base d mode=2
+  lt=" gpu "
+  rp=" Mali-G720 "
+  base=$((3 + ${#lt} + 1 + 1 + ${#rp} + 1 + 1))
+  d=$((W-base))
+  if [ "$d" -lt 8 ]; then
+    mode=0
+  fi
+  if [ "$d" -lt 8 ]; then
+    mode=0
+    d=$((W - (3 + ${#lt} + 1 + 1)))
+    [ "$d" -lt 0 ] && d=0
+    TOP="${B}╭─┐${T}${lt}${B}┌$(dashes "$d")╮${R}"
+    return
+  fi
+  TOP="${B}╭─┐${T}${lt}${B}┌$(dashes "$d")┐${D} Mali-G720 ${B}┌╮${R}"
+}
+bottom_line() {
+  local d
+  if [ "$W" -ge 60 ]; then
+    d=$((W-12))
+    BOTTOM="${B}╰$(dashes "$d")┘${R}${B} ${R}${RD}q${R}${F} quit ${R}${B}└╯${R}"
+  else
+    d=$((W-2)); [ "$d" -lt 0 ] && d=0
+    BOTTOM="${B}╰$(dashes "$d")╯${R}"
+  fi
+}
+
+# ---- 组帧 ---------------------------------------------------------------
+build_rows() {
+  ROWS=()
+  top_line; ROWS+=("$TOP")
+  local cap=$((H-2))
+  usage_row
+  [ "$cap" -ge 4 ] && freq_row
+  titan_row
+  [ "$cap" -ge 6 ] && blank_row
+  [ "$cap" -ge 5 ] && hist_row
+  graph_row
+  [ "$cap" -ge 7 ] && note_row
+  bottom_line; ROWS+=("$BOTTOM")
+}
+
+draw_live() {
+  local frame=$'\033[H' i n=${#ROWS[@]}
+  for ((i=0;i<n;i++)); do
+    frame+=$'\033[K'"${ROWS[i]}"
+    [ $((i+1)) -lt "$n" ] && frame+=$'\r\n'
+  done
+  printf '%s' "$frame"
+}
+
+draw_once() {
+  local i n=${#ROWS[@]}
+  for ((i=0;i<n;i++)); do
+    printf '%s' "${ROWS[i]}"
+    [ $((i+1)) -lt "$n" ] && printf '\n'
+  done
+  # 交互式终端里不再多打一个换行，避免 9 行 pane 被顶掉一行；
+  # 重定向到文件时补一个换行，方便 cat/diff。
+  [ -t 1 ] || printf '\n'
+}
+
+cleanup() {
+  [ "${CLEANED:-0}" = 1 ] && return
+  CLEANED=1
+  printf '\033[?7h\033[?25h\033[?1049l'
+  [ -n "${ORIG:-}" ] && stty "$ORIG" 2>/dev/null
+}
+
+# ---- 主循环 -------------------------------------------------------------
+H=$(term_rows)
+[ "$H" -gt 9 ] && H=9
+[ "$H" -lt 5 ] && H=5
+W=$(term_cols)
+INNER=$((W-4))
+
+hist=()
+peak=0; havg=0; hwin=0
+
+if [ "${1:-}" = "--once" ] || [ "${1:-}" = "-1" ]; then
+  mali=$(get_mali); read -r usage freq fmin fmax f_avg status <<< "$mali"
+  [ "${f_avg:-0}" -gt 0 ] 2>/dev/null && avg=$f_avg || avg=0
+  titan=$(get_titan)
+  if [ -n "$titan" ]; then
+    IFS=',' read -r t_util t_mem t_total t_temp t_pow <<< "$titan"
+    t_util=$(num_trim "${t_util:-}"); t_mem=$(num_trim "${t_mem:-}")
+    t_total=$(num_trim "${t_total:-}"); t_temp=$(num_trim "${t_temp:-}"); t_pow=$(num_trim "${t_pow:-}")
+    if is_num "$t_pow"; then
+      printf -v t_pow '%.1f' "$t_pow"
+      [ "${t_pow%.0}" != "$t_pow" ] && t_pow="${t_pow%.0}"
+    fi
+    if is_num "$t_temp"; then printf -v t_temp '%.0f' "$t_temp"; fi
+    [ -z "$t_util" ] && t_util="--"
+    [ -z "$t_mem" ] && t_mem="--"
+    [ -z "$t_total" ] && t_total="--"
+    [ -z "$t_temp" ] && t_temp="--"
+    [ -z "$t_pow" ] && t_pow="--"
+  fi
+  hist=("$usage"); peak=$usage; havg=$usage; hwin=1
+  build_rows
+  draw_once
+  exit 0
+fi
+
+ORIG=$(stty -g 2>/dev/null || true)
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+stty -icanon -echo 2>/dev/null || true
+printf '\033[?1049h\033[?25l\033[?7l\033[H\033[2J'
+
+while true; do
+  W=$(term_cols); INNER=$((W-4))
+  H=$(term_rows); [ "$H" -gt 9 ] && H=9; [ "$H" -lt 5 ] && H=5
+  mali=$(get_mali); read -r usage freq fmin fmax f_avg status <<< "$mali"
+  [ "${f_avg:-0}" -gt 0 ] 2>/dev/null && avg=$f_avg || avg=0
+  titan=$(get_titan)
+  if [ -n "$titan" ]; then
+    IFS=',' read -r t_util t_mem t_total t_temp t_pow <<< "$titan"
+    t_util=$(num_trim "${t_util:-}"); t_mem=$(num_trim "${t_mem:-}")
+    t_total=$(num_trim "${t_total:-}"); t_temp=$(num_trim "${t_temp:-}"); t_pow=$(num_trim "${t_pow:-}")
+    if is_num "$t_pow"; then
+      printf -v t_pow '%.1f' "$t_pow"
+      [ "${t_pow%.0}" != "$t_pow" ] && t_pow="${t_pow%.0}"
+    fi
+    if is_num "$t_temp"; then printf -v t_temp '%.0f' "$t_temp"; fi
+    [ -z "$t_util" ] && t_util="--"
+    [ -z "$t_mem" ] && t_mem="--"
+    [ -z "$t_total" ] && t_total="--"
+    [ -z "$t_temp" ] && t_temp="--"
+    [ -z "$t_pow" ] && t_pow="--"
+  fi
+  hist+=("$usage"); [ "${#hist[@]}" -gt 240 ] && hist=("${hist[@]:1}")
+  hwin=${#hist[@]}
+  peak=0; havg=0
+  for v in "${hist[@]}"; do
+    [ "$v" -gt "$peak" ] && peak=$v
+    havg=$((havg+v))
+  done
+  [ "$hwin" -gt 0 ] && havg=$((havg/hwin))
+  build_rows
+  draw_live
+  key=""
+  read -rsn1 -t 0.9 key || true
+  case "$key" in q|Q) break ;; esac
+done
+cleanup
+exit 0

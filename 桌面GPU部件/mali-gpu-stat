@@ -1,0 +1,62 @@
+#!/bin/bash
+# mali-gpu-stat —— 输出 Mali-G720 GPU 状态（JSON，一行）
+#
+# 本机内核（6.6.89-6-sky1）的 mali_kbase 没有暴露真实 busy 计数，
+# /sys/kernel/debug/mali0 又只有 root 能读。这里用 devfreq 的
+# trans_stat（各 OPP 的累计驻留时间，当前状态是实时增长的）+ 调频策略
+# 做时间加权，反推“负载”：
+#     simple_ondemand: freq ≈ min + (max-min) * load/100
+#   → load ≈ (平均频率 - min) / (max - min) * 100
+# 每秒采样一次（调用方保证），用两次采样之间的 Δt 计算平均频率。
+#
+# 输出示例：
+# {"usage":37,"freq":600,"avg":601,"min":72,"max":1000,"status":"active"}
+set -u
+D=/sys/class/devfreq/CIXH5000:00
+MALI=/sys/class/misc/mali0/device
+ST="${XDG_RUNTIME_DIR:-/tmp}/mali-gpu-stat.state"
+now=$(date +%s%3N)
+
+cur=$(cat "$D/cur_freq" 2>/dev/null || echo 0)
+mn=$(cat "$D/min_freq" 2>/dev/null || echo 0)
+mx=$(cat "$D/max_freq" 2>/dev/null || echo 0)
+status=$(cat "$MALI/power/runtime_status" 2>/dev/null || echo unknown)
+# shellcheck disable=SC2207
+freqs=($(cat "$D/available_frequencies" 2>/dev/null))
+# shellcheck disable=SC2207
+times=($(awk '/^[* ]*[0-9]+:/ { line=$0; sub(/^[* ]*/, "", line); split(line, a, ":"); print $NF }' "$D/trans_stat" 2>/dev/null))
+
+prev_now=0
+prev=()
+if [ -r "$ST" ]; then
+  read -r prev_now rest < "$ST" || true
+  # shellcheck disable=SC2206
+  prev=(${rest:-})
+fi
+
+total=0; wsum=0; n=${#times[@]}
+for ((i=0; i<n; i++)); do
+  d=0
+  if [ "${#prev[@]}" -gt "$i" ] && [ "${prev_now:-0}" -gt 0 ] 2>/dev/null; then
+    d=$(( ${times[i]:-0} - ${prev[i]:-0} ))
+    [ "$d" -lt 0 ] && d=0
+  fi
+  f=${freqs[i]:-0}
+  total=$(( total + d ))
+  wsum=$(( wsum + d * f ))
+done
+
+if [ "$total" -gt 0 ]; then avg=$(( wsum / total )); else avg=$cur; fi
+if [ "$mx" -gt "$mn" ]; then
+  usage=$(( (avg - mn) * 100 / (mx - mn) ))
+else
+  usage=0
+fi
+[ "$usage" -lt 0 ] && usage=0
+[ "$usage" -gt 100 ] && usage=100
+
+# 写回状态（原子替换，避免 plasmoid 读到半行）
+printf '%s %s\n' "$now" "${times[*]}" > "$ST.tmp.$$" 2>/dev/null && mv -f "$ST.tmp.$$" "$ST" 2>/dev/null
+
+printf '{"usage":%d,"freq":%d,"avg":%d,"min":%d,"max":%d,"status":"%s"}\n' \
+  "$usage" $(( cur / 1000000 )) $(( avg / 1000000 )) $(( mn / 1000000 )) $(( mx / 1000000 )) "$status"

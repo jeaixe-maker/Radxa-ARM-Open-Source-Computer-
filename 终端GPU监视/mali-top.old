@@ -1,0 +1,178 @@
+#!/bin/bash
+# mali-top —— 板载 Mali GPU + TITAN V（终端，btop 同款点阵面板）
+#
+# 面板模仿 btop 的 CPU 框：标题在左边框、频率在右边框，
+# 每行一个「点点」点阵图（braille，2x4 点/字符），右侧百分比；颜色按负载绿/黄/红。
+#
+#   ┌─ gpu ──────────────────────────────── 600 MHz ┐
+#   │ GPU    ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀    42%     │
+#   │ TITAN  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀     0%     │
+#   │ freq   600 MHz   72~1000 MHz   active           │
+#   └──────────────────────────────────────────────────┘
+#
+# 数据：~/.local/bin/mali-gpu-stat（devfreq 调频估算）+ nvidia-smi（TITAN V）
+# 按键：q / Ctrl-C 退出；--once 打印一帧后退出。
+set -u
+STAT="${HOME}/.local/bin/mali-gpu-stat"
+NVSMI="$(command -v nvidia-smi || true)"
+
+C_BORDER=$'\033[90m'
+C_TITLE=$'\033[1;36m'
+C_LABEL=$'\033[36m'
+C_DIM=$'\033[90m'
+C_WHITE=$'\033[97m'
+C_BOLD=$'\033[1m'
+C_GREEN=$'\033[92m'
+C_YELLOW=$'\033[93m'
+C_RED=$'\033[91m'
+C_RST=$'\033[0m'
+
+cols() { local c; c=$(tput cols 2>/dev/null || echo 120); [ "$c" -ge 20 ] 2>/dev/null || c="${COLUMNS:-120}"; [ "$c" -ge 20 ] 2>/dev/null || c=120; echo "$c"; }
+rows() { local r; r=$(tput lines 2>/dev/null || echo 8); [ "$r" -ge 6 ] 2>/dev/null || r="${LINES:-8}"; [ "$r" -ge 6 ] 2>/dev/null || r=8; echo "$r"; }
+vlen() { local b c; b=$(printf '%s' "$1" | LC_ALL=C wc -c); c=$(printf '%s' "$1" | wc -m); echo $(( c + (b - c) / 2 )); }
+
+get_mali() {
+  local j usage=0 freq=0 mn=72 mx=1000 st=unknown
+  j=$("$STAT" 2>/dev/null) || true
+  usage=$(printf '%s' "$j" | grep -oE '"usage":[0-9]+' | cut -d: -f2)
+  freq=$(printf '%s' "$j" | grep -oE '"freq":[0-9]+' | cut -d: -f2)
+  mn=$(printf '%s' "$j" | grep -oE '"min":[0-9]+' | cut -d: -f2)
+  mx=$(printf '%s' "$j" | grep -oE '"max":[0-9]+' | cut -d: -f2)
+  st=$(printf '%s' "$j" | grep -oE '"status":"[a-z]+"' | cut -d'"' -f4)
+  printf '%s %s %s %s %s\n' "${usage:-0}" "${freq:-0}" "${mn:-72}" "${mx:-1000}" "${st:-unknown}"
+}
+
+get_titan() {
+  [ -n "$NVSMI" ] || { printf ''; return; }
+  "$NVSMI" --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw \
+    --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' '
+}
+
+color_for() { local v=$1; if [ "$v" -ge 85 ]; then printf '%s' "$C_RED"; elif [ "$v" -ge 60 ]; then printf '%s' "$C_YELLOW"; else printf '%s' "$C_GREEN"; fi; }
+
+# 点阵图：把 hist 拉伸到 w 个字符，每个字符 2x4 点
+# 结果放 GRAPH_PLAIN / GRAPH_COLORED
+braille_graph() {
+  local w=$1 ref=$2 i v0 v1 r0 r1 bits cp ch m
+  local -n h="$ref"
+  local n=${#h[@]}
+  GRAPH_PLAIN=""; GRAPH_COLORED=""
+  [ "$n" -eq 0 ] && return
+  local total=$(( 2 * w ))
+  for ((i=0;i<w;i++)); do
+    local i0=$(( i * 2 * n / total )); [ "$i0" -ge "$n" ] && i0=$((n-1))
+    local i1=$(( (i * 2 + 1) * n / total )); [ "$i1" -ge "$n" ] && i1=$((n-1))
+    v0=${h[i0]}; v1=${h[i1]}
+    r0=$(( v0 * 3 / 100 )); r1=$(( v1 * 3 / 100 ))
+    [ "$r0" -gt 3 ] && r0=3; [ "$r1" -gt 3 ] && r1=3
+    bits=0
+    case $r0 in 0) bits=$((bits|1));; 1) bits=$((bits|2));; 2) bits=$((bits|4));; 3) bits=$((bits|64));; esac
+    case $r1 in 0) bits=$((bits|8));; 1) bits=$((bits|16));; 2) bits=$((bits|32));; 3) bits=$((bits|128));; esac
+    cp=$(( 0x2800 + bits ))
+    ch=$(printf '%b' "\\u$(printf '%04x' "$cp")")
+    m=$v0; [ "$v1" -gt "$m" ] && m=$v1
+    GRAPH_PLAIN+="$ch"
+    GRAPH_COLORED+="$(color_for "$m")$ch$C_RST"
+  done
+}
+
+line() {
+  local plain="$1" colored="$2" inner="$3" pad
+  pad=$(( inner - $(vlen "$plain") ))
+  [ "$pad" -lt 0 ] && pad=0
+  printf '%s│%s%s%*s%s│%s\n' "$C_BORDER" "$C_RST" "$colored" "$pad" "" "$C_BORDER" "$C_RST"
+}
+
+draw() {
+  local W H inner
+  W=$(cols); H=$(rows); local boxW=$(( W - 1 )); inner=$(( boxW - 2 ))
+  [ "$inner" -lt 40 ] && inner=40
+  local mali usage freq mn mx st
+  mali=$(get_mali); read -r usage freq mn mx st <<< "$mali"
+  local titan tu="" tm="" tmt="" tt="" tp=""
+  titan=$(get_titan)
+  if [ -n "$titan" ]; then IFS=',' read -r tu tm tmt tt tp <<< "$titan"; fi
+
+  # 顶部：┌─ gpu ───────────── 600 MHz ┐
+  local left=" gpu " right=" ${freq} MHz "
+  local d=$(( boxW - 18 ))
+  [ "$d" -lt 0 ] && d=0
+  local dash; dash=$(printf '─%.0s' $(seq 1 "$d"))
+  printf '\033[H\033[J%s┌─%s%s%s%s%s%s─%s┐%s\n' \
+    "$C_BORDER" "$C_WHITE$C_BOLD" "$left" "$C_RST$C_BORDER" "$dash" "$C_WHITE" "$right" "$C_RST" "$C_RST"
+
+  # GPU 点阵
+  local gw=$(( inner - 13 )); [ "$gw" -lt 8 ] && gw=8
+  braille_graph "$gw" hist
+  local gplain=" GPU    ${GRAPH_PLAIN}"
+  local gcol=" ${C_WHITE}GPU${C_RST}    ${GRAPH_COLORED}"
+  local gpct; gpct=$(printf '%3d%%' "$usage")
+  line "${gplain}${gpct}" "${gcol}$(color_for "$usage")${gpct}${C_RST}" "$inner"
+
+  # TITAN 点阵
+  local memstr=""
+  [ -n "$tm" ] && memstr="  ${tm}/${tmt} MiB"
+  local tw=$(( inner - 13 - ${#memstr} )); [ "$tw" -lt 8 ] && tw=8
+  braille_graph "$tw" thist
+  local tplain=" TITAN  ${GRAPH_PLAIN}"
+  local tcol=" ${C_WHITE}TITAN${C_RST}  ${GRAPH_COLORED}"
+  local tpct; tpct=$(printf '%3d%%' "${tu:-0}")
+  line "${tplain}${tpct}${memstr}" "${tcol}$(color_for "${tu:-0}")${tpct}${C_RST}${C_DIM}${memstr}${C_RST}" "$inner"
+
+  # 频率/状态
+  local fplain fcolored
+  fplain=" freq   ${freq} MHz   ${mn}~${mx} MHz   ${st}"
+  fcolored=" ${C_WHITE}freq${C_RST}   ${C_WHITE}${freq} MHz${C_RST}   ${C_DIM}${mn}~${mx} MHz   ${st}${C_RST}"
+  line "$fplain" "$fcolored" "$inner"
+
+  # TITAN 温度/功耗
+  if [ -n "$tt" ]; then
+    local tplain2=" titan  ${tt}°C   ${tp}W   显存 ${tm}/${tmt} MiB"
+    local tcol2=" ${C_WHITE}titan${C_RST}  ${tt}°C   ${tp}W   ${C_DIM}显存 ${tm}/${tmt} MiB${C_RST}"
+    line "$tplain2" "$tcol2" "$inner"
+  else
+    line "" "" "$inner"
+  fi
+
+  # 说明（低调）
+  local note="note   usage = DVFS freq estimate"
+  line " $note" " ${C_DIM}${note}${C_RST}" "$inner"
+
+  # 补空行 + 底边
+  local used=6
+  [ -z "$tt" ] && used=5
+  local padline=$(( H - 1 - used )); [ "$padline" -lt 0 ] && padline=0
+  local i
+  for ((i=0;i<padline;i++)); do line "" "" "$inner"; done
+  local bottom; bottom=$(printf '─%.0s' $(seq 1 "$inner"))
+  printf '%s└%s┘%s' "$C_BORDER" "$bottom" "$C_RST"
+}
+
+hist=(); thist=()
+
+if [ "${1:-}" = "--once" ] || [ "${1:-}" = "-1" ]; then
+  mali=$(get_mali); read -r u f mn mx st <<< "$mali"
+  t=$(get_titan); tu=0; [ -n "$t" ] && tu=$(echo "$t" | cut -d, -f1)
+  hist=("$u"); thist=("${tu:-0}")
+  printf '\033[?1049h\033[?25l'
+  draw
+  printf '\033[?25h\033[?1049l'
+  exit 0
+fi
+
+cleanup() { printf '\033[?25h\033[?1049l'; stty "$ORIG" 2>/dev/null; exit 0; }
+ORIG=$(stty -g 2>/dev/null || true)
+trap cleanup INT TERM
+stty -icanon -echo min 1 time 0 2>/dev/null
+printf '\033[?1049h\033[?25l'
+
+while true; do
+  mali=$(get_mali); read -r usage freq mn mx st <<< "$mali"
+  t=$(get_titan); tu=0; [ -n "$t" ] && tu=$(echo "$t" | cut -d, -f1)
+  draw
+  hist+=("${usage:-0}"); [ "${#hist[@]}" -gt 200 ] && hist=("${hist[@]:1}")
+  thist+=("${tu:-0}"); [ "${#thist[@]}" -gt 200 ] && thist=("${thist[@]:1}")
+  key=""; read -rsn1 -t 0.9 key || true
+  case "$key" in q|Q) break ;; esac
+done
+cleanup
